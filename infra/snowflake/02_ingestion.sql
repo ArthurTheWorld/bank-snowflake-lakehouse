@@ -1,0 +1,230 @@
+-- 02_ingestion.sql
+-- Ingestão event-driven: arquivo cai no S3 -> evento S3 -> SQS -> Snowpipe
+-- carrega no BRONZE. Antes de rodar, aplique a fase 1 do Terraform
+-- (infra/aws) para ter o bucket e o ARN da role, e troque os placeholders
+-- <AWS_ROLE_ARN> e <BUCKET_NAME> abaixo.
+
+-- ------------------------------------------- Storage integration (admin)
+USE ROLE ACCOUNTADMIN;
+
+CREATE STORAGE INTEGRATION IF NOT EXISTS BANK_S3_INT
+    TYPE = EXTERNAL_STAGE
+    STORAGE_PROVIDER = 'S3'
+    ENABLED = TRUE
+    STORAGE_AWS_ROLE_ARN = '<AWS_ROLE_ARN>'
+    STORAGE_ALLOWED_LOCATIONS = ('s3://<BUCKET_NAME>/bank/');
+
+GRANT USAGE ON INTEGRATION BANK_S3_INT TO ROLE BANK_LOADER;
+
+-- Copie STORAGE_AWS_IAM_USER_ARN e STORAGE_AWS_EXTERNAL_ID do resultado
+-- e passe para o Terraform (fase 2) para fechar a relação de confiança.
+DESC INTEGRATION BANK_S3_INT;
+
+-- ------------------------------------------ Objetos de ingestão (loader)
+USE ROLE BANK_LOADER;
+USE SCHEMA BANK_LAKEHOUSE.BRONZE;
+
+-- O arquivo gerado por ingestion/replay_events.py é CSV com vírgula, aspas
+-- quando necessário e header (o original do Berka usa ';' e CRLF; o replay
+-- normaliza). Valores como '?' e ' ' chegam INTACTOS: tratar é papel do silver.
+CREATE FILE FORMAT IF NOT EXISTS FF_BANK_CSV
+    TYPE = CSV
+    SKIP_HEADER = 1
+    FIELD_OPTIONALLY_ENCLOSED_BY = '"'
+    EMPTY_FIELD_AS_NULL = TRUE
+    COMPRESSION = AUTO
+    ENCODING = 'UTF8'
+    ERROR_ON_COLUMN_COUNT_MISMATCH = TRUE;
+
+CREATE STAGE IF NOT EXISTS BANK_STAGE
+    URL = 's3://<BUCKET_NAME>/bank/'
+    STORAGE_INTEGRATION = BANK_S3_INT
+    FILE_FORMAT = FF_BANK_CSV;
+
+-- --------------------------------------------------------- Tabelas bronze
+-- Tudo VARCHAR de propósito: o bronze nunca rejeita linha por tipo. A
+-- tipagem e a limpeza acontecem no silver (dbt). As 3 últimas colunas de
+-- cada tabela são metadados de carga para rastreabilidade e deduplicação.
+
+-- A1..A16 no arquivo original; nomes legíveis conforme a documentação do dataset.
+CREATE TABLE IF NOT EXISTS DISTRICT (
+    DISTRICT_ID VARCHAR,
+    DISTRICT_NAME VARCHAR,
+    REGION VARCHAR,
+    INHABITANTS VARCHAR,
+    MUNICIPALITIES_UNDER_500 VARCHAR,
+    MUNICIPALITIES_500_1999 VARCHAR,
+    MUNICIPALITIES_2000_9999 VARCHAR,
+    MUNICIPALITIES_OVER_10000 VARCHAR,
+    CITIES VARCHAR,
+    URBAN_INHABITANTS_PCT VARCHAR,
+    AVERAGE_SALARY VARCHAR,
+    UNEMPLOYMENT_RATE_95 VARCHAR,
+    UNEMPLOYMENT_RATE_96 VARCHAR,
+    ENTREPRENEURS_PER_1000 VARCHAR,
+    CRIMES_95 VARCHAR,
+    CRIMES_96 VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+CREATE TABLE IF NOT EXISTS ACCOUNT (
+    ACCOUNT_ID VARCHAR,
+    DISTRICT_ID VARCHAR,
+    FREQUENCY VARCHAR,
+    OPENED_DATE VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+-- BIRTH_NUMBER codifica data de nascimento E sexo (AAMMDD; mulheres somam 50 ao mês): dado pessoal.
+CREATE TABLE IF NOT EXISTS CLIENT (
+    CLIENT_ID VARCHAR,
+    BIRTH_NUMBER VARCHAR,
+    DISTRICT_ID VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+CREATE TABLE IF NOT EXISTS DISPOSITION (
+    DISP_ID VARCHAR,
+    CLIENT_ID VARCHAR,
+    ACCOUNT_ID VARCHAR,
+    DISP_TYPE VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+CREATE TABLE IF NOT EXISTS CARD (
+    CARD_ID VARCHAR,
+    DISP_ID VARCHAR,
+    CARD_TYPE VARCHAR,
+    ISSUED VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+CREATE TABLE IF NOT EXISTS LOAN (
+    LOAN_ID VARCHAR,
+    ACCOUNT_ID VARCHAR,
+    GRANTED_DATE VARCHAR,
+    AMOUNT VARCHAR,
+    DURATION VARCHAR,
+    PAYMENTS VARCHAR,
+    STATUS VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+CREATE TABLE IF NOT EXISTS STANDING_ORDER (
+    ORDER_ID VARCHAR,
+    ACCOUNT_ID VARCHAR,
+    BANK_TO VARCHAR,
+    ACCOUNT_TO VARCHAR,
+    AMOUNT VARCHAR,
+    K_SYMBOL VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+-- Fluxo de eventos: é a única tabela que chega continuamente (micro-batches).
+CREATE TABLE IF NOT EXISTS TRANSACTIONS (
+    TRANS_ID VARCHAR,
+    ACCOUNT_ID VARCHAR,
+    TRANS_DATE VARCHAR,
+    TRANS_TYPE VARCHAR,
+    OPERATION VARCHAR,
+    AMOUNT VARCHAR,
+    BALANCE VARCHAR,
+    K_SYMBOL VARCHAR,
+    PARTNER_BANK VARCHAR,
+    PARTNER_ACCOUNT VARCHAR,
+    _FILE_NAME VARCHAR,
+    _FILE_ROW_NUMBER NUMBER,
+    _LOADED_AT TIMESTAMP_NTZ
+);
+
+-- ------------------------------------------------------------- Snowpipes
+-- Um pipe por tabela, cada um escutando seu prefixo no stage. O SELECT de
+-- transformação anexa os metadados de carga. ON_ERROR padrão do Snowpipe
+-- é SKIP_FILE: arquivo ruim não trava os demais (veja COPY_HISTORY).
+
+CREATE PIPE IF NOT EXISTS PIPE_DISTRICT AUTO_INGEST = TRUE AS
+COPY INTO DISTRICT FROM (
+    SELECT
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/district/
+);
+
+CREATE PIPE IF NOT EXISTS PIPE_ACCOUNT AUTO_INGEST = TRUE AS
+COPY INTO ACCOUNT FROM (
+    SELECT
+        $1, $2, $3, $4,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/account/
+);
+
+CREATE PIPE IF NOT EXISTS PIPE_CLIENT AUTO_INGEST = TRUE AS
+COPY INTO CLIENT FROM (
+    SELECT
+        $1, $2, $3,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/client/
+);
+
+CREATE PIPE IF NOT EXISTS PIPE_DISPOSITION AUTO_INGEST = TRUE AS
+COPY INTO DISPOSITION FROM (
+    SELECT
+        $1, $2, $3, $4,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/disposition/
+);
+
+CREATE PIPE IF NOT EXISTS PIPE_CARD AUTO_INGEST = TRUE AS
+COPY INTO CARD FROM (
+    SELECT
+        $1, $2, $3, $4,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/card/
+);
+
+CREATE PIPE IF NOT EXISTS PIPE_LOAN AUTO_INGEST = TRUE AS
+COPY INTO LOAN FROM (
+    SELECT
+        $1, $2, $3, $4, $5, $6, $7,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/loan/
+);
+
+CREATE PIPE IF NOT EXISTS PIPE_STANDING_ORDER AUTO_INGEST = TRUE AS
+COPY INTO STANDING_ORDER FROM (
+    SELECT
+        $1, $2, $3, $4, $5, $6,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/standing_order/
+);
+
+CREATE PIPE IF NOT EXISTS PIPE_TRANSACTIONS AUTO_INGEST = TRUE AS
+COPY INTO TRANSACTIONS FROM (
+    SELECT
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+        METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, TO_TIMESTAMP_NTZ(CURRENT_TIMESTAMP)
+    FROM @BANK_STAGE/transactions/
+);
+
+-- O ARN da fila SQS que o Terraform (fase 3) precisa para notificar o
+-- Snowpipe está na coluna notification_channel (normalmente a mesma para
+-- todos os pipes da conta/região).
+SHOW PIPES IN SCHEMA BANK_LAKEHOUSE.BRONZE;
+
+-- Se já houver arquivos no bucket ANTES da criação dos pipes, carregue o
+-- backlog (só enxerga arquivos dos últimos 7 dias):
+--   ALTER PIPE PIPE_TRANSACTIONS REFRESH;

@@ -1,0 +1,122 @@
+version: 2
+
+models:
+  - name: stg_district
+    columns:
+      - name: district_id
+        data_tests: [unique, not_null]
+      - name: region
+        data_tests: [not_null]
+
+  - name: stg_account
+    columns:
+      - name: account_id
+        data_tests: [unique, not_null]
+      - name: district_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_district')
+                field: district_id
+      - name: statement_frequency
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [MONTHLY, WEEKLY, AFTER_TRANSACTION]
+      - name: opened_on
+        data_tests: [not_null]
+
+  - name: stg_client
+    description: >
+      birth_number é decodificado em sex e birth_date e descartado; nenhuma
+      tabela downstream recebe o valor cru.
+    columns:
+      - name: client_id
+        data_tests: [unique, not_null]
+      - name: sex
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [M, F]
+      - name: birth_date
+        data_tests: [not_null]
+
+  - name: stg_disposition
+    columns:
+      - name: disp_id
+        data_tests: [unique, not_null]
+      - name: disposition_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [OWNER, DISPONENT]
+
+  - name: stg_card
+    columns:
+      - name: card_id
+        data_tests: [unique, not_null]
+      - name: card_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [junior, classic, gold]
+
+  - name: stg_loan
+    columns:
+      - name: loan_id
+        data_tests: [unique, not_null]
+      - name: amount
+        data_tests: [not_null]
+      - name: status_code
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [A, B, C, D]
+
+  - name: stg_standing_order
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: purpose
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [HOUSEHOLD, INSURANCE, LEASING, LOAN_PAYMENT]
+
+  - name: stg_transaction
+    description: Transações tipadas e deduplicadas (incremental, merge por trans_id).
+    columns:
+      - name: trans_id
+        data_tests: [unique, not_null]
+      - name: account_id
+        data_tests: [not_null]
+      - name: transacted_on
+        data_tests: [not_null]
+      - name: type_code
+        description: PRIJEM (crédito), VYDAJ (débito) e VYBER (saque). VYBER não consta da documentação oficial, mas existe em 16.666 linhas.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [PRIJEM, VYDAJ, VYBER]
+      - name: direction
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [CREDIT, DEBIT]
+      - name: amount
+        data_tests: [not_null]
+      - name: balance
+        data_tests: [not_null]
+      - name: operation_desc
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [CASH_DEPOSIT, CASH_WITHDRAWAL, CARD_WITHDRAWAL, INCOMING_TRANSFER, OUTGOING_TRANSFER]
+      - name: category
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [INTEREST_CREDITED, STATEMENT_FEE, HOUSEHOLD_PAYMENT, PENSION, INSURANCE, LOAN_PAYMENT, PENALTY_INTEREST]

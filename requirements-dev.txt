@@ -1,0 +1,9 @@
+# Testes locais e de CI (não exige conta Snowflake nem AWS).
+pandas>=2.2
+pytest>=8
+sqlfluff>=3
+duckdb>=1.1          # backend demo do dashboard e testes
+pyyaml>=6            # build_demo_db importa o harness, que lê YAML
+streamlit>=1.50      # testes da interface (AppTest); NÃO instale junto com dbt-core (protobuf)
+plotly>=5.24
+scikit-learn>=1.5       # ml/: modelo de risco de calote (testes e treino local)

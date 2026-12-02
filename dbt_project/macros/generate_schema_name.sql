@@ -1,0 +1,9 @@
+{#- Usa o nome do schema customizado (SILVER, GOLD) exatamente como está.
+    Sem isso, o dbt concatena com o schema do profile e cria SILVER_SILVER. -#}
+{% macro generate_schema_name(custom_schema_name, node) -%}
+    {%- if custom_schema_name is none -%}
+        {{ target.schema | trim | upper }}
+    {%- else -%}
+        {{ custom_schema_name | trim | upper }}
+    {%- endif -%}
+{%- endmacro %}

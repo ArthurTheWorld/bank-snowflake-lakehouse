@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  python-tests:
+    name: Testes (replay, scripts SQL, saúde dos pipes, trava do CI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  dbt-parse:
+    name: dbt parse (estrutura do projeto, sem conexão)
+    runs-on: ubuntu-latest
+    env:
+      # parse não conecta; estes valores só satisfazem o env_var() do profile.
+      SNOWFLAKE_ACCOUNT: dummy
+      SNOWFLAKE_USER: dummy
+      SNOWFLAKE_PASSWORD: dummy
+      DBT_PROFILES_DIR: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install dbt-snowflake
+      - run: dbt parse
+        working-directory: dbt_project
+
+  terraform:
+    name: Terraform fmt + validate (AWS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+        working-directory: infra/aws
+      - run: terraform init -backend=false
+        working-directory: infra/aws
+      - run: terraform validate
+        working-directory: infra/aws
+
+  dbt-build-on-clone:
+    name: dbt build num clone zero-copy do Snowflake
+    # Só roda em push para main e quando os secrets existem (PRs de forks e
+    # repositórios sem conta Snowflake simplesmente pulam este job).
+    if: github.event_name != 'pull_request'
+    needs: [python-tests, dbt-parse]
+    runs-on: ubuntu-latest
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+      DBT_CI_DATABASE: BANK_LAKEHOUSE_CI_${{ github.run_id }}
+      DBT_PROFILES_DIR: .
+    steps:
+      - name: Verificar secrets
+        id: secrets
+        run: |
+          if [ -z "$SNOWFLAKE_ACCOUNT" ]; then
+            echo "Sem secrets do Snowflake: job ignorado."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.enabled == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.secrets.outputs.enabled == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.secrets.outputs.enabled == 'true'
+        run: pip install dbt-snowflake
+      - name: Criar clone zero-copy
+        if: steps.secrets.outputs.enabled == 'true'
+        run: python ci/snowflake_clone.py create "$DBT_CI_DATABASE"
+      - name: dbt build no clone
+        if: steps.secrets.outputs.enabled == 'true'
+        run: dbt build --target ci
+        working-directory: dbt_project
+      - name: Derrubar clone (sempre)
+        if: always() && steps.secrets.outputs.enabled == 'true'
+        run: python ci/snowflake_clone.py drop "$DBT_CI_DATABASE"

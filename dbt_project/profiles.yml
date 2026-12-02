@@ -1,0 +1,26 @@
+# Credenciais SEMPRE por variável de ambiente; nada sensível no repositório.
+bank:
+  target: dev
+  outputs:
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: BANK_TRANSFORMER
+      database: BANK_LAKEHOUSE
+      warehouse: TRANSFORM_WH
+      schema: SILVER
+      threads: 4
+
+    # Execução de CI em um clone zero-copy do banco (ver README e ci.yml).
+    ci:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: "{{ env_var('DBT_CI_ROLE', 'SYSADMIN') }}"
+      database: "{{ env_var('DBT_CI_DATABASE', 'BANK_LAKEHOUSE_CI') }}"
+      warehouse: TRANSFORM_WH
+      schema: SILVER
+      threads: 4

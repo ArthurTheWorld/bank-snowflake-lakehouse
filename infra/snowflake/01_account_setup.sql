@@ -1,0 +1,86 @@
+-- 01_account_setup.sql
+-- Roles (menor privilégio), warehouses com controle de custo, database e
+-- schemas das camadas Medallion. Rode como ACCOUNTADMIN, uma única vez.
+
+USE ROLE ACCOUNTADMIN;
+
+-- ---------------------------------------------------------------- Roles
+CREATE ROLE IF NOT EXISTS BANK_LOADER;       -- dono dos objetos de ingestão (stage, pipes, tabelas bronze)
+CREATE ROLE IF NOT EXISTS BANK_TRANSFORMER;  -- usado pelo dbt: lê bronze, escreve silver/gold
+CREATE ROLE IF NOT EXISTS BANK_REPORTER;     -- consumo: só lê gold (dados sensíveis mascarados)
+
+GRANT ROLE BANK_LOADER TO ROLE SYSADMIN;
+GRANT ROLE BANK_TRANSFORMER TO ROLE SYSADMIN;
+GRANT ROLE BANK_REPORTER TO ROLE SYSADMIN;
+
+-- --------------------------------------------- Controle de custo (créditos)
+-- Cap mensal: avisa em 80%, suspende em 100%, corta queries em 110%.
+CREATE RESOURCE MONITOR IF NOT EXISTS BANK_MONITOR
+    WITH CREDIT_QUOTA = 10
+    FREQUENCY = MONTHLY
+    START_TIMESTAMP = IMMEDIATELY
+    TRIGGERS
+        ON 80 PERCENT DO NOTIFY
+        ON 100 PERCENT DO SUSPEND
+        ON 110 PERCENT DO SUSPEND_IMMEDIATE;
+
+-- XSMALL com auto-suspend de 60s: o dbt roda em lote curto, não precisa
+-- de warehouse ligado entre execuções. Snowpipe é serverless (sem warehouse).
+CREATE WAREHOUSE IF NOT EXISTS TRANSFORM_WH
+    WAREHOUSE_SIZE = 'XSMALL'
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    INITIALLY_SUSPENDED = TRUE
+    RESOURCE_MONITOR = BANK_MONITOR;
+
+CREATE WAREHOUSE IF NOT EXISTS REPORTING_WH
+    WAREHOUSE_SIZE = 'XSMALL'
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    INITIALLY_SUSPENDED = TRUE
+    RESOURCE_MONITOR = BANK_MONITOR;
+
+GRANT USAGE ON WAREHOUSE TRANSFORM_WH TO ROLE BANK_TRANSFORMER;
+GRANT USAGE ON WAREHOUSE REPORTING_WH TO ROLE BANK_REPORTER;
+-- SYSADMIN roda o clone zero-copy do CI (ver ci/snowflake_clone.py).
+GRANT USAGE ON WAREHOUSE TRANSFORM_WH TO ROLE SYSADMIN;
+
+-- ------------------------------------------------- Database e schemas
+USE ROLE SYSADMIN;
+
+CREATE DATABASE IF NOT EXISTS BANK_LAKEHOUSE;
+CREATE SCHEMA IF NOT EXISTS BANK_LAKEHOUSE.BRONZE;      -- dado cru, tudo VARCHAR + metadados de carga
+CREATE SCHEMA IF NOT EXISTS BANK_LAKEHOUSE.SILVER;      -- tipado, deduplicado (dbt staging)
+CREATE SCHEMA IF NOT EXISTS BANK_LAKEHOUSE.GOLD;        -- modelo dimensional e agregados (dbt marts)
+CREATE SCHEMA IF NOT EXISTS BANK_LAKEHOUSE.GOVERNANCE;  -- masking policies (LGPD)
+
+-- ------------------------------------------------------------- Grants
+GRANT USAGE ON DATABASE BANK_LAKEHOUSE TO ROLE BANK_LOADER;
+GRANT USAGE ON DATABASE BANK_LAKEHOUSE TO ROLE BANK_TRANSFORMER;
+GRANT USAGE ON DATABASE BANK_LAKEHOUSE TO ROLE BANK_REPORTER;
+
+-- Loader: constrói e opera a ingestão no BRONZE.
+GRANT USAGE ON SCHEMA BANK_LAKEHOUSE.BRONZE TO ROLE BANK_LOADER;
+GRANT CREATE TABLE, CREATE STAGE, CREATE PIPE, CREATE FILE FORMAT
+    ON SCHEMA BANK_LAKEHOUSE.BRONZE TO ROLE BANK_LOADER;
+
+-- Transformer: só LÊ o bronze; é dono de tudo no silver e no gold.
+GRANT USAGE ON SCHEMA BANK_LAKEHOUSE.BRONZE TO ROLE BANK_TRANSFORMER;
+GRANT SELECT ON ALL TABLES IN SCHEMA BANK_LAKEHOUSE.BRONZE TO ROLE BANK_TRANSFORMER;
+GRANT SELECT ON FUTURE TABLES IN SCHEMA BANK_LAKEHOUSE.BRONZE TO ROLE BANK_TRANSFORMER;
+GRANT ALL PRIVILEGES ON SCHEMA BANK_LAKEHOUSE.SILVER TO ROLE BANK_TRANSFORMER;
+GRANT ALL PRIVILEGES ON SCHEMA BANK_LAKEHOUSE.GOLD TO ROLE BANK_TRANSFORMER;
+
+-- Reporter: leitura do gold, inclusive de tabelas que o dbt criar no futuro.
+GRANT USAGE ON SCHEMA BANK_LAKEHOUSE.GOLD TO ROLE BANK_REPORTER;
+GRANT SELECT ON ALL TABLES IN SCHEMA BANK_LAKEHOUSE.GOLD TO ROLE BANK_REPORTER;
+GRANT SELECT ON FUTURE TABLES IN SCHEMA BANK_LAKEHOUSE.GOLD TO ROLE BANK_REPORTER;
+GRANT SELECT ON FUTURE VIEWS IN SCHEMA BANK_LAKEHOUSE.GOLD TO ROLE BANK_REPORTER;
+
+-- ---------------------------------------------------- Usuários (manual)
+-- Crie os usuários de serviço fora deste script, com autenticação por
+-- chave (nunca commite senha). Exemplo:
+--
+--   CREATE USER DBT_USER DEFAULT_ROLE = BANK_TRANSFORMER
+--       DEFAULT_WAREHOUSE = TRANSFORM_WH RSA_PUBLIC_KEY = '<chave pública>';
+--   GRANT ROLE BANK_TRANSFORMER TO USER DBT_USER;

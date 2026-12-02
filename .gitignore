@@ -1,0 +1,14 @@
+dbt_project/target/
+dbt_project/logs/
+dbt_project/dbt_packages/
+data/
+out/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+*.tfstate
+*.tfstate.*
+.terraform/
+demo/

@@ -1,0 +1,7 @@
+# Para GERAR o banco de demonstração do dashboard e rodar o harness de validação
+# dos modelos (tests/validate_models_duckdb.py): ambos executam o dbt em DuckDB.
+# Use um ambiente separado do dashboard (streamlit e dbt-core exigem protobuf diferentes).
+dbt-duckdb>=1.9
+duckdb>=1.1
+pandas>=2.2
+pyyaml>=6

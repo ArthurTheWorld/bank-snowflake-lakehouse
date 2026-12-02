@@ -1,0 +1,4 @@
+# Execução do pipeline.
+dbt-snowflake>=1.10      # inclui dbt-core e snowflake-connector-python
+pandas>=2.2              # ingestion/replay_events.py
+boto3>=1.34              # só com --target s3

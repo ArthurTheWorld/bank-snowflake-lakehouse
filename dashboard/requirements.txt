@@ -1,0 +1,7 @@
+# Dashboard: ambiente SEPARADO do dbt (streamlit e dbt-core exigem versões
+# incompatíveis de protobuf; ver README).
+streamlit>=1.50
+plotly>=5.24
+pandas>=2.2
+snowflake-connector-python>=3.12   # backend Snowflake (o real)
+duckdb>=1.1                        # só para o modo demo local

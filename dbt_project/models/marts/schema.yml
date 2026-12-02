@@ -1,0 +1,96 @@
+version: 2
+
+models:
+  - name: dim_districts
+    columns:
+      - name: district_id
+        data_tests: [unique, not_null]
+
+  - name: dim_accounts
+    description: Uma linha por conta, com região e titular.
+    columns:
+      - name: account_id
+        data_tests: [unique, not_null]
+      - name: district_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_districts')
+                field: district_id
+      - name: owner_client_id
+        data_tests: [not_null]
+
+  - name: dim_clients
+    description: birth_date generalizada para o ano (1º de janeiro) para papéis sem privilégio (LGPD).
+    columns:
+      - name: client_id
+        data_tests: [unique, not_null]
+      - name: age_band
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['<25', '25-34', '35-44', '45-54', '55-64', '65+']
+
+  - name: dim_cards
+    columns:
+      - name: card_id
+        data_tests: [unique, not_null]
+      - name: account_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_accounts')
+                field: account_id
+
+  - name: fct_transactions
+    description: Uma linha por transação, clusterizada por data. partner_account em hash para papéis sem privilégio.
+    columns:
+      - name: trans_id
+        data_tests: [unique, not_null]
+      - name: account_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_accounts')
+                field: account_id
+
+  - name: fct_loans
+    columns:
+      - name: loan_id
+        data_tests: [unique, not_null]
+      - name: account_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_accounts')
+                field: account_id
+
+  - name: agg_daily_flows
+    columns:
+      - name: transacted_on
+        data_tests: [unique, not_null]
+
+  - name: agg_account_monthly
+    columns:
+      - name: account_id
+        data_tests: [not_null]
+      - name: transacted_month
+        data_tests: [not_null]
+
+  - name: agg_loan_portfolio
+    columns:
+      - name: status_description
+        data_tests: [not_null]
+
+  - name: ml_loan_features
+    description: >
+      Features point-in-time para prever calote de empréstimo. Só usa transações
+      anteriores à concessão; não contém repaid_ratio nem status (vazariam o desfecho).
+    columns:
+      - name: loan_id
+        data_tests: [unique, not_null]
+      - name: is_bad_loan
+        data_tests: [not_null]
+      - name: txn_count_prior
+        data_tests: [not_null]
